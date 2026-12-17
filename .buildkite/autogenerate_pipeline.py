@@ -52,6 +52,19 @@ workspace crate tagged with Buildkite's native `if_changed` property, so each
 crate's shared crate-scoped tests only run when files in that crate (or in a
 workspace-global path) change. Tests tagged with `"scope": "workspace"`
 (e.g. `commit-format`) have no `if_changed` and always run.
+
+In that mode, a crate whose tests need a specific hypervisor (for example
+`/dev/mshv`) declares it in a `.hypervisor` file in the crate's directory.
+Each line of the file is `<platform> <hypervisor>`, e.g. `x86_64 mshv`.
+Tests marked `"needs_hypervisor": true` then run for that crate on agents
+tagged with that hypervisor, and only on the platforms listed in the file.
+Each platform in the file must also be one of the crate's platforms.
+Tests that are not marked keep the default hypervisor. riscv64 is emulated and
+uses no hypervisor, so it can't be listed and the file doesn't filter its tests.
+
+Marked tests also get their hypervisor's device (`/dev/kvm` or `/dev/mshv`)
+added to the docker plugin's `devices`. If `DOCKER_PLUGIN_CONFIG` sets
+`devices`, it replaces this list.
 """
 
 import yaml
@@ -74,6 +87,11 @@ CONTAINER_VERSION = "g8b11be7"
 # `qemu-system-riscv64` installed), since AWS yet has `riscv64` machines
 # available.
 CONTAINER_VERSION_RISCV = CONTAINER_VERSION + "-riscv"
+# Platforms whose tests run under QEMU in an x86_64 container, on agents not
+# tagged with a hypervisor. A crate's `.hypervisor` file doesn't apply to them.
+EMULATED_PLATFORMS = ("riscv64",)
+# Platforms whose tests run on agents tagged with a hypervisor.
+HOST_PLATFORMS = ("x86_64", "aarch64")
 # This represents the version of the Buildkite Docker plugin.
 DOCKER_PLUGIN_VERSION = "v5.3.0"
 
@@ -93,8 +111,15 @@ DEFAULT_AGENT_TAG_HYPERVISOR = os.getenv("DEFAULT_AGENT_TAG_HYPERVISOR", "kvm")
 
 BUILDKITE_PATH = pathlib.Path(__file__).parent.resolve()
 
+# Hypervisors for which there are agents tagged `hypervisor=<name>`.
+SUPPORTED_HYPERVISORS = ["kvm", "mshv"]
+
 # Per-crate file listing the platforms CI should run on.
 PLATFORMS_FILE = ".platform"
+
+# Per-crate file mapping each platform to the hypervisor that the crate's
+# `needs_hypervisor` tests require on it.
+HYPERVISORS_FILE = ".hypervisor"
 
 # Paths added to every shared crate-scoped step's `if_changed`, so a change to
 # the workspace as a whole fires each crate's shared tests.
@@ -146,9 +171,8 @@ class BuildkiteStep:
 
     def _set_hypervisor(self, hypervisor):
         """Set hypervisor if given in the json input."""
-        supported_hypervisors = ["kvm", "mshv"]
         if hypervisor:
-            if hypervisor in supported_hypervisors:
+            if hypervisor in SUPPORTED_HYPERVISORS:
                 self.step_config["agents"]["hypervisor"] = hypervisor
 
     def _set_conditional(self, conditional):
@@ -174,6 +198,24 @@ class BuildkiteStep:
             target = self.step_config["plugins"][0][f"docker#{DOCKER_PLUGIN_VERSION}"]
             for key, val in cfg.items():
                 target[key] = val
+
+    def _add_hypervisor_device(self, needs_hypervisor):
+        """
+        For a test that needs a hypervisor, add the device of the hypervisor
+        the step's agent is tagged with (e.g. `/dev/mshv`) to the docker
+        plugin's `devices`, keeping the devices already there.
+        """
+        hypervisor = self.step_config["agents"].get("hypervisor")
+        if not needs_hypervisor or hypervisor not in SUPPORTED_HYPERVISORS:
+            return
+
+        target = self.step_config["plugins"][0][f"docker#{DOCKER_PLUGIN_VERSION}"]
+        devices = target.get("devices", [])
+        assert isinstance(devices, list), "The docker plugin `devices` must be a list."
+        device = f"/dev/{hypervisor}"
+        if device not in devices:
+            # A new list, so the test description's own list isn't changed.
+            target["devices"] = devices + [device]
 
     def _env_change_config(self, test_name, env_var, target, override=False):
         """
@@ -292,6 +334,10 @@ class BuildkiteStep:
 
         # Override/add configuration from environment variables.
         self._env_override_agent_tags(test_name)
+        # After the agent tags are final, so the device matches the agent's
+        # hypervisor, and before `DOCKER_PLUGIN_CONFIG`, so it still has the
+        # last word.
+        self._add_hypervisor_device(input.get("needs_hypervisor"))
         self._env_add_docker_config(test_name)
         self._env_override_timeout(test_name)
 
@@ -307,6 +353,7 @@ class BuildkiteStep:
             "test_name",
             "queue",
             "hypervisor",
+            "needs_hypervisor",
             "crate",
             "crate_path",
             "scope",
@@ -339,10 +386,33 @@ class BuildkiteConfig:
         return bool(TESTS_TO_SKIP) and test_name in json.loads(TESTS_TO_SKIP)
 
     def _append_test_steps(
-        self, test, platform_allowlist, crate=None, crate_path=None, if_changed=None
+        self,
+        test,
+        platform_allowlist,
+        crate=None,
+        crate_path=None,
+        if_changed=None,
+        hypervisors=None,
     ):
-        """Append the steps for `test`, one per allowed platform, scoped to `crate`."""
+        """
+        Append the steps for `test`, one per allowed platform, scoped to `crate`.
+
+        `hypervisors` maps a platform to the hypervisor the crate needs on it.
+        When it is given, a test marked `needs_hypervisor` that doesn't pin a
+        hypervisor itself runs only on the platforms in the map, on agents
+        tagged with the mapped hypervisor. Emulated platforms (riscv64) use no
+        hypervisor, so the map doesn't filter them.
+        """
         platforms = test.get("platform")
+        assert isinstance(
+            test.get("needs_hypervisor", False), bool
+        ), f"Test {test.get('test_name')}: `needs_hypervisor` must be true or false."
+        # A crate's `.hypervisor` file maps platforms, so a test that needs a
+        # hypervisor must say which platforms it runs on. Check it for every
+        # such test, not only once some crate has a `.hypervisor` file.
+        assert platforms or not test.get(
+            "needs_hypervisor"
+        ), f"Test {test.get('test_name')} needs a hypervisor, but has no platform."
         # The platform is optional.
         if not platforms:
             platforms = [None]
@@ -354,6 +424,16 @@ class BuildkiteConfig:
                 continue
 
             step_input = copy.deepcopy(test)
+            if (
+                hypervisors is not None
+                and test.get("needs_hypervisor")
+                and not test.get("hypervisor")
+                and platform not in EMULATED_PLATFORMS
+            ):
+                if platform not in hypervisors:
+                    # No hypervisor the crate can use on this platform.
+                    continue
+                step_input["hypervisor"] = hypervisors[platform]
             step_input["platform"] = platform
             step_input["crate"] = crate
             # We always allow the test description to overwrite global configurations.
@@ -387,14 +467,29 @@ class BuildkiteConfig:
         return self.bk_config
 
     def _append_crate_steps(self, test, crate, crate_path, if_changed=None):
-        """Append `test` scoped to `crate`, using the crate's own `.platform`."""
+        """
+        Append `test` scoped to `crate`, using the crate's own `.platform` and
+        `.hypervisor`.
+        """
         allowlist = determine_allowlist(os.path.join(crate_path, PLATFORMS_FILE))
+        hypervisors_file = os.path.join(crate_path, HYPERVISORS_FILE)
+        hypervisors = determine_hypervisors(hypervisors_file)
+        # A `.hypervisor` platform the crate doesn't support would be ignored,
+        # and one with no platform in common with `.platform` would silently
+        # drop every `needs_hypervisor` test of the crate.
+        for platform in hypervisors or {}:
+            assert platform in allowlist, (
+                f"{hypervisors_file}: {platform} is not one of the crate's "
+                f"platforms {allowlist} (from its `.platform`, or the default "
+                "platforms without one)."
+            )
         self._append_test_steps(
             test,
             allowlist,
             crate=crate,
             crate_path=crate_path,
             if_changed=if_changed,
+            hypervisors=hypervisors,
         )
 
     def build_workspace_selective(self, input, dirs, root_allowlist):
@@ -446,6 +541,57 @@ def determine_allowlist(config_file):
     except Exception as e:
         # Fall back to default platform if anything goes wrong
         return ["x86_64", "aarch64"]
+
+
+def determine_hypervisors(config_file):
+    """
+    Return `{platform: hypervisor}` from a crate's `.hypervisor` file, or
+    `None` if the crate has no such file.
+
+    Unlike `.platform`, a malformed file is an error rather than a fallback:
+    falling back would send the crate's tests to agents that can't run them.
+    """
+    # Only a file that doesn't exist means "no file". `lstat` rather than
+    # `os.path.lexists`, which also returns False when the file can't be
+    # reached (e.g. a parent directory denies access). Not following
+    # symlinks keeps a dangling symlink an error when opened.
+    # `NotADirectoryError`: a path through a regular file doesn't exist either.
+    try:
+        os.lstat(config_file)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+    hypervisors = {}
+    # UTF-8 whatever the locale, so invalid bytes are always an error.
+    with open(config_file, encoding="utf-8") as file:
+        for line in file:
+            if not line.strip():
+                continue
+            fields = line.split()
+            assert (
+                len(fields) == 2
+            ), f"{config_file}: expected `<platform> <hypervisor>`, got {line!r}."
+            platform, hypervisor = fields
+            assert platform not in EMULATED_PLATFORMS, (
+                f"{config_file}: {platform} is emulated and uses no hypervisor; "
+                "remove it from the file."
+            )
+            assert platform in HOST_PLATFORMS, (
+                f"{config_file}: unknown platform {platform!r}, "
+                f"expected one of {HOST_PLATFORMS}."
+            )
+            assert platform not in hypervisors, (
+                f"{config_file}: {platform} is listed more than once; "
+                "a platform can have only one hypervisor."
+            )
+            assert hypervisor in SUPPORTED_HYPERVISORS, (
+                f"{config_file}: unsupported hypervisor {hypervisor!r}, "
+                f"expected one of {SUPPORTED_HYPERVISORS}."
+            )
+            hypervisors[platform] = hypervisor
+    # An empty file would skip all the crate's `needs_hypervisor` tests.
+    assert hypervisors, f"{config_file}: the file lists no platform."
+    return hypervisors
 
 
 def crate_test_description(crate_path):
