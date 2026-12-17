@@ -92,6 +92,10 @@ CONTAINER_VERSION_RISCV = CONTAINER_VERSION + "-riscv"
 EMULATED_PLATFORMS = ("riscv64",)
 # Platforms whose tests run on agents tagged with a hypervisor.
 HOST_PLATFORMS = ("x86_64", "aarch64")
+# Platforms a `.platform` file can list.
+KNOWN_PLATFORMS = HOST_PLATFORMS + EMULATED_PLATFORMS
+# Platforms used when there is no `.platform` file.
+DEFAULT_PLATFORMS = ["x86_64", "aarch64"]
 # This represents the version of the Buildkite Docker plugin.
 DOCKER_PLUGIN_VERSION = "v5.3.0"
 
@@ -532,15 +536,35 @@ class BuildkiteConfig:
 
 
 def determine_allowlist(config_file):
-    """Determine the what platforms should be enabled for this crate"""
+    """
+    Return the platforms listed in a `.platform` file, one per line, or
+    `DEFAULT_PLATFORMS` if there is no such file.
 
+    A file that exists but can't be used is an error rather than a fallback:
+    an unreadable file, an unknown platform, or a file that lists no
+    platform. Falling back, or using an empty list, would silently drop or
+    add tests. Blank lines are ignored.
+    """
+    # Only a file that doesn't exist falls back. `lstat` rather than
+    # `os.path.lexists`, which also returns False when the file can't be
+    # reached (e.g. a parent directory denies access). Not following
+    # symlinks keeps a dangling symlink an error when opened.
+    # `NotADirectoryError`: a path through a regular file doesn't exist either.
     try:
-        with open(config_file, "r") as file:
-            platforms = [line.strip() for line in file.readlines()]
-        return platforms
-    except Exception as e:
-        # Fall back to default platform if anything goes wrong
-        return ["x86_64", "aarch64"]
+        os.lstat(config_file)
+    except (FileNotFoundError, NotADirectoryError):
+        return list(DEFAULT_PLATFORMS)
+
+    # UTF-8 whatever the locale, so invalid bytes are always an error.
+    with open(config_file, encoding="utf-8") as file:
+        platforms = [line.strip() for line in file if line.strip()]
+    for platform in platforms:
+        assert platform in KNOWN_PLATFORMS, (
+            f"{config_file}: unknown platform {platform!r}, "
+            f"expected one of {KNOWN_PLATFORMS}."
+        )
+    assert platforms, f"{config_file}: the file lists no platform."
+    return platforms
 
 
 def determine_hypervisors(config_file):
@@ -548,7 +572,7 @@ def determine_hypervisors(config_file):
     Return `{platform: hypervisor}` from a crate's `.hypervisor` file, or
     `None` if the crate has no such file.
 
-    Unlike `.platform`, a malformed file is an error rather than a fallback:
+    As with `.platform`, a malformed file is an error rather than a fallback:
     falling back would send the crate's tests to agents that can't run them.
     """
     # Only a file that doesn't exist means "no file". `lstat` rather than
@@ -689,9 +713,10 @@ if __name__ == "__main__":
         metavar="PLATFORM_DOT_FILE",
         help=(
             "The path to the dotfile containing platforms the crate's CI should run on.\n"
-            "If the file does not exist, falls back to default `platform_allowlist` (x86_64 and arm64).\n"
-            "The dotfile contains strings of architectures to be enabled separated by\n"
-            "newlines."
+            "If the file does not exist, falls back to the default platforms (x86_64 and aarch64).\n"
+            "The dotfile contains the platforms to be enabled (x86_64, aarch64, riscv64),\n"
+            "one per line. A file that is empty (or has only blank lines) or unreadable,\n"
+            "or lists an unknown platform, is an error."
         ),
         default=f"{os.getcwd()}/.platform",
     )
