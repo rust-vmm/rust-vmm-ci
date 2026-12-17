@@ -136,6 +136,43 @@ Currently the tests can run on Linux `x86_64`, `aarch64` and `riscv64`
 (virtualized inside QEMU) hosts. Which hosts tests should be ran for is
 determined by the `.platform` file in the repository root.
 
+The `.platform` file lists the platforms the crate supports, one per line
+(`x86_64`, `aarch64` or `riscv64`); blank lines are ignored. A file that is
+empty, can't be read, or lists an unknown platform stops the pipeline from
+being generated.
+
+In workspace-selective mode, a crate's tests use the `.platform` file in the
+crate's own directory (the repository root only for a crate at the root): a
+crate in a subdirectory without its own `.platform` is taken to support the
+default platforms below, even if the root has one. Shared tests with
+`"scope": "workspace"` use the root `.platform`; a crate's own
+`.buildkite/test_description.json` tests always use the crate's `.platform`.
+
+A test that lists a `platform` runs on each platform that is both in its list
+and supported by the crate, and on no other. For example:
+
+- a test declared for `x86_64` and `aarch64` runs only on `x86_64` for a crate
+  whose `.platform` lists only `x86_64`;
+- a test declared for `riscv64` doesn't run for a crate whose `.platform` lists
+  only `x86_64` and `aarch64`.
+
+(In workspace-selective mode, a crate's `.hypervisor` file can further restrict
+the tests that need a hypervisor; see
+[Crates that need a specific hypervisor](#crates-that-need-a-specific-hypervisor).)
+
+Without a `.platform` file, the crate is taken to support `x86_64` and
+`aarch64`. A crate without one is therefore misconfigured if it doesn't
+support exactly these two platforms:
+
+- a crate that supports only `x86_64` must add a `.platform` listing `x86_64`,
+  or its tests will also try to run on `aarch64`;
+- a crate that supports `riscv64` must add a `.platform` listing it, or its
+  tests declared for `riscv64` never run.
+
+A test without a `platform` doesn't depend on the platform and runs once,
+whichever platforms the `.platform` file lists. In workspace-selective mode that is once
+per crate, or once in total for a shared `"scope": "workspace"` test.
+
 Example of step that checks the build:
 
 ```yaml
