@@ -127,7 +127,13 @@ HYPERVISORS_FILE = ".hypervisor"
 
 # Paths added to every shared crate-scoped step's `if_changed`, so a change to
 # the workspace as a whole fires each crate's shared tests.
-WORKSPACE_GLOBAL_PATHS = ("Cargo.toml", ".buildkite/**", "rust-vmm-ci/**")
+WORKSPACE_GLOBAL_PATHS = (
+    "Cargo.toml",
+    ".buildkite/**",
+    # A bump of the rust-vmm-ci submodule changes only the path `rust-vmm-ci`
+    # itself, not any path under it.
+    "rust-vmm-ci",
+)
 
 
 class BuildkiteStep:
