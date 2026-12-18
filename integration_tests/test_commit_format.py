@@ -15,7 +15,6 @@ import subprocess
 from utils import get_cmd_output
 
 COMMIT_TITLE_MAX_LEN = 75
-COMMIT_BODY_LINE_MAX_LEN = 75
 REMOTE = os.environ.get("BUILDKITE_REPO") or os.environ.get("REMOTE") or "origin"
 BASE_BRANCH = (
     os.environ.get("BUILDKITE_PULL_REQUEST_BASE_BRANCH")
