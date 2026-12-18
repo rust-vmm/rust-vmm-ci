@@ -40,6 +40,12 @@ setup_platforms_file() {
 		       	echo $platform >> $PLATFORMS_FILE
 		fi
 	done
+	# An empty platforms file is an error for the pipeline generator. Without
+	# the file, the default platforms are used.
+	if ! grep -q '[^[:space:]]' $PLATFORMS_FILE; then
+		rm $PLATFORMS_FILE
+		echo "No platform selected, so there is no $PLATFORMS_FILE file: CI will run on the default platforms (x86_64 and aarch64)."
+	fi
 }
 
 setup_dependabot_config() {

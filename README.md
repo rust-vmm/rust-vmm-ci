@@ -136,6 +136,43 @@ Currently the tests can run on Linux `x86_64`, `aarch64` and `riscv64`
 (virtualized inside QEMU) hosts. Which hosts tests should be ran for is
 determined by the `.platform` file in the repository root.
 
+The `.platform` file lists the platforms the crate supports, one per line
+(`x86_64`, `aarch64` or `riscv64`); blank lines are ignored. A file that is
+empty, can't be read, or lists an unknown platform stops the pipeline from
+being generated.
+
+In workspace-selective mode, a crate's tests use the `.platform` file in the
+crate's own directory (the repository root only for a crate at the root): a
+crate in a subdirectory without its own `.platform` is taken to support the
+default platforms below, even if the root has one. Shared tests with
+`"scope": "workspace"` use the root `.platform`; a crate's own
+`.buildkite/test_description.json` tests always use the crate's `.platform`.
+
+A test that lists a `platform` runs on each platform that is both in its list
+and supported by the crate, and on no other. For example:
+
+- a test declared for `x86_64` and `aarch64` runs only on `x86_64` for a crate
+  whose `.platform` lists only `x86_64`;
+- a test declared for `riscv64` doesn't run for a crate whose `.platform` lists
+  only `x86_64` and `aarch64`.
+
+(In workspace-selective mode, a crate's `.hypervisor` file can further restrict
+the tests that need a hypervisor; see
+[Crates that need a specific hypervisor](#crates-that-need-a-specific-hypervisor).)
+
+Without a `.platform` file, the crate is taken to support `x86_64` and
+`aarch64`. A crate without one is therefore misconfigured if it doesn't
+support exactly these two platforms:
+
+- a crate that supports only `x86_64` must add a `.platform` listing `x86_64`,
+  or its tests will also try to run on `aarch64`;
+- a crate that supports `riscv64` must add a `.platform` listing it, or its
+  tests declared for `riscv64` never run.
+
+A test without a `platform` doesn't depend on the platform and runs once,
+whichever platforms the `.platform` file lists. In workspace-selective mode that is once
+per crate, or once in total for a shared `"scope": "workspace"` test.
+
 Example of step that checks the build:
 
 ```yaml
@@ -203,7 +240,10 @@ retest the whole workspace. Passing `--workspace-selective True` enables this:
 
 The mode is designed so that:
 
-- each crate declares its own supported platforms via its `.platform` file;
+- each crate declares its own supported platforms via its `.platform` file,
+  and the hypervisor its tests need, if not the default one, via its
+  `.hypervisor` file (see
+  [Crates that need a specific hypervisor](#crates-that-need-a-specific-hypervisor));
 - each crate can define tests specific to it via its own
   `.buildkite/test_description.json`;
 - a minimal set of tests still runs across all crates on every change, to catch
@@ -246,6 +286,61 @@ cross-crate breakage) are tagged `"scope": "workspace"` to run unconditionally:
 A crate may also carry its own `.buildkite/test_description.json`; its tests
 extend that crate's steps with checks specific to it, gated on the crate's path
 only (a change to a workspace-global path does not re-run them).
+
+#### Crates that need a specific hypervisor
+
+Tests that need a hypervisor device (for example unit tests that open
+`/dev/kvm` or `/dev/mshv`) are marked `"needs_hypervisor": true` in the test
+description:
+
+```json
+{
+  "test_name": "unittests-gnu",
+  "command": "cd {crate_path} && cargo all-features test",
+  "platform": ["x86_64", "aarch64"],
+  "docker_plugin": {"privileged": true},
+  "needs_hypervisor": true
+}
+```
+
+By default these tests run on agents tagged with `DEFAULT_AGENT_TAG_HYPERVISOR`,
+like every other test. A crate that needs a different hypervisor adds a
+`.hypervisor` file to its directory. Each line of the file is
+`<platform> <hypervisor>`:
+
+```
+x86_64 mshv
+```
+
+The platform is `x86_64` or `aarch64`, the hypervisor is `kvm` or `mshv`, and
+each platform appears at most once. Each platform must also be one of the
+crate's platforms: listed in its `.platform`, or `x86_64` or `aarch64` if the
+crate has no `.platform`. The file can't contain comments. An empty or
+malformed file stops the pipeline from being generated, instead of silently
+dropping the crate's tests. A test marked `"needs_hypervisor": true` must list
+its `platform`s.
+
+For that crate, the marked tests then run on agents tagged
+`hypervisor=mshv` on `x86_64`, and are skipped on every platform the file
+doesn't list (here `aarch64`), since no agent there could run them. The crate's
+other tests, such as builds and clippy, are not affected and still run on all
+the platforms in its `.platform`. A test that sets `"hypervisor"` itself keeps
+that hypervisor. Shared `"scope": "workspace"` tests don't belong to a crate, so
+no `.hypervisor` file applies to them: marked ones use the default hypervisor.
+
+`riscv64` tests run under QEMU and use no hypervisor, so the file doesn't
+apply to them: marked tests still run on `riscv64` when the crate's
+`.platform` lists it, and listing `riscv64` in `.hypervisor` is an error.
+
+The agents for a hypervisor must be tagged with all of `os`, `platform` and
+`hypervisor`, for example `os=linux,platform=x86_64.metal,hypervisor=mshv`.
+
+Marked tests also get their hypervisor's device (`/dev/kvm` or `/dev/mshv`)
+added to the docker plugin's `devices`.
+
+If `DOCKER_PLUGIN_CONFIG` sets `devices`, it replaces this list. Don't use it to
+set `/dev/kvm` or `/dev/mshv`: it applies to every crate, including crates that
+use the other hypervisor.
 
 ## Integration Tests
 
