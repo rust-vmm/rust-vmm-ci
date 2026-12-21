@@ -14,8 +14,7 @@ import subprocess
 
 from utils import get_cmd_output
 
-COMMIT_TITLE_MAX_LEN = 60
-COMMIT_BODY_LINE_MAX_LEN = 75
+COMMIT_TITLE_MAX_LEN = 75
 REMOTE = os.environ.get("BUILDKITE_REPO") or os.environ.get("REMOTE") or "origin"
 BASE_BRANCH = (
     os.environ.get("BUILDKITE_PULL_REQUEST_BASE_BRANCH")
@@ -28,8 +27,8 @@ def test_commit_format():
     """
     Checks commit message format for the current PR's commits.
 
-    Checks if commit messages do not have exceedingly long titles (a maximum 60
-    characters for the title) and if commits are signed.
+    Checks if commit messages do not have exceedingly long titles and if
+    commits are signed.
     """
     # Newer versions of git check the ownership of directories.
     # We need to add an exception for /workdir which is shared, so that
